@@ -234,9 +234,11 @@ async function snapshotHead(event: ToolCallEvent, command: string, sessionCwd: s
 	HEAD_SNAPSHOTS.delete(event.toolCallId); // a reused id must never consume an orphaned entry
 	if (event.input?.async === true) return; // the result never carries a verdict
 	// Unnormalized join: realpath inside commitTargetDir must see `link/..` before `..` is folded.
+	// Same command, cwd and env the cross-repo guard judged a moment ago (tool_call handler).
 	const cwdInput = typeof event.input?.cwd === "string" ? event.input.cwd : "";
 	const toolCwd = !cwdInput ? sessionCwd : isAbsolute(cwdInput) ? cwdInput : `${sessionCwd}/${cwdInput}`;
-	const dir = commitTargetDir(command, toolCwd);
+	const toolEnv = event.input?.env && typeof event.input.env === "object" ? (event.input.env as Record<string, string>) : undefined;
+	const dir = commitTargetDir(command, toolCwd, toolEnv);
 	if (!dir) return; // unresolvable target: the result falls back to the exit code
 	const head = await readHead(dir);
 	if (head === undefined) return; // not a repo / git unavailable: nothing to compare against
@@ -415,6 +417,8 @@ interface GatePayload {
 	tool_input?: Record<string, unknown>;
 	prompt?: string;
 	max_age_ms?: number;
+	/** session_start only: the gate's output will be shown to a person (omp update probe, #31). */
+	has_ui?: boolean;
 	session_state: { cwd: string };
 }
 
@@ -614,7 +618,8 @@ export default function harness(pi: HarnessExtensionApi): void {
 		try {
 			const session_state = { cwd: ctx.cwd };
 			if (event.toolName === "read" && !event.isError) {
-				const filePath = readTarget(event.input, ctx.cwd);
+				// The file comes from the RESULT (omp reports what it read), not from the input string.
+				const filePath = readTarget(event.input, event.details, ctx.cwd);
 				if (filePath) await runGate("read-tracker.mjs", { tool_name: "Read", tool_input: { file_path: filePath }, session_state });
 				return;
 			}
@@ -651,7 +656,7 @@ export default function harness(pi: HarnessExtensionApi): void {
 				const tracker = bashRunFailed(event) ? "backpressure-failure-tracker.mjs" : "backpressure-tracker.mjs";
 				await trackBackpressure(tracker, { command }, target);
 				// A commit "succeeded" only if the repo it targeted gained a commit; without a
-				// snapshot (unresolvable target, e.g. `cd x && git commit`) the exit code decides.
+				// snapshot (no single trusted target, e.g. commits into two repos) the exit code decides.
 				const commit = isGitCommit(command) ? await commitOutcome(event) : null;
 				const landed = commit ? (commit.landed ?? !bashRunFailed(event)) : false;
 				await runGate("breadcrumb-tracker.mjs", {
@@ -742,8 +747,12 @@ export default function harness(pi: HarnessExtensionApi): void {
 
 	pi.on("session_start", async (_event, ctx) => {
 		const session_state = { cwd: ctx.cwd };
+		// Whether this session has a UI context to notify. The version gate runs its one-shot omp update
+		// probe only then (#31): a headless (`omp -p`) or subagent session start has none and would spend
+		// the note into the logger.
+		const has_ui = Boolean(ctx.hasUI && ctx.ui?.notify);
 		try {
-			const run = await runGate("harness-version-check.mjs", { session_state }, VERSION_CHECK_TIMEOUT_MS);
+			const run = await runGate("harness-version-check.mjs", { session_state, has_ui }, VERSION_CHECK_TIMEOUT_MS);
 			const note = `${run.stdout}\n${run.stderr}`.trim();
 			if (note) { if (ctx.hasUI && ctx.ui?.notify) ctx.ui.notify(note, "warning"); else pi.logger?.info?.(note); }
 		} catch {

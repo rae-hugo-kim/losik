@@ -8,7 +8,7 @@ description: Create a new project from the omp template repository
 
 ## Goal
 
-템플릿 리포지토리(rae-hugo-kim/omp)에서 새 프로젝트를 생성하고, 바로 작업 가능한 상태로 만든다.
+템플릿 리포지토리(rae-hugo-kim/pylon)에서 새 프로젝트를 생성하고, 바로 작업 가능한 상태로 만든다.
 
 ## Inputs
 
@@ -46,7 +46,7 @@ description: Create a new project from the omp template repository
 ### Phase 1: Repository 생성
 
 ```bash
-gh repo create <project-name> --template rae-hugo-kim/omp [--private] --clone
+gh repo create <project-name> --template rae-hugo-kim/pylon [--private] --clone
 cd <project-name>
 ```
 
@@ -84,6 +84,16 @@ cd <project-name>
    - claudedocs/                 → 삭제 (AGENTS.md 한국어 미러 등 소스 리포 문서)
    - docs/harness/handoff_*.md   → 삭제 (있으면; 소스 리포 세션 간 인수인계 문서)
    - CHANGELOG.md                → 삭제 (하네스 릴리스 히스토리; harness-sync PATHS 밖이라 소비 리포에서 영구 stale)
+   - .omp/skills/harness-skill-tune/ → 삭제. 소스 리포 전용 스킬 점검·갱신 스킬이라 harness-sync PATHS 밖이고
+                                   소비 리포에서 영구 stale이다(함께 동기화되는 테스트는 이 디렉터리가 없으면 skip한다).
+   - .omp/skills/harness-friction/ → 삭제. omp 릴리스 대 하네스 마찰 감사 스킬이라 harness-sync PATHS 밖이고
+                                   소비 리포에서 영구 stale이며, 기준 버전 기록 baseline.json도 이 디렉터리 안에
+                                   있다(함께 동기화되는 테스트는 이 디렉터리가 없으면 skip한다).
+   위 두 스킬 디렉터리의 삭제는 risk-assess의 부트스트랩 창이 경로를 하나씩 이름으로 덮는다(#134 —
+   `BOOTSTRAP_SOURCE_ONLY_SKILLS`). 다른 `.omp/skills/<name>/`은 하네스 자산 경로라 창 안에서도 삭제가
+   평소대로 채점되므로, 새 소스 전용 스킬을 이 목록에 올릴 때는 그 상수에도 함께 올린다(wiring 테스트
+   W3d가 둘의 일치를 검사한다). 이미 `/init`으로 만든 소비 리포에 두 디렉터리가 남아 있으면 리뷰 증거가
+   있는 별도 커밋으로 지운다(동작 영향 없음 — 테스트는 skip).
    (artifacts/README.md는 소비자 자산 — 유지)
    판단 기준: `scripts/harness-sync.sh`의 PATHS 배열이 "소비 리포가 가져야 할 하네스 파일"의
    SoT다. 그 밖의 하네스성 파일이 템플릿에서 딸려왔다면 같은 이유로 제거 대상이다.
@@ -129,7 +139,7 @@ cd <project-name>
 
 ```bash
 # 소스 레포 URL (SSH 형식 권장 — 비공개 접근 호환)
-SOURCE_REMOTE="git@github.com:rae-hugo-kim/omp.git"
+SOURCE_REMOTE="git@github.com:rae-hugo-kim/pylon.git"
 
 # 템플릿이 담고 있는 하네스 버전 (harness-meta.json의 version)
 HARNESS_VERSION=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(".omp/extensions/harness/harness-meta.json","utf8")).version)')
@@ -150,7 +160,7 @@ BOOTSTRAPPED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   "version": "<existing>",
   "updated": "<existing>",
   "description": "<existing>",
-  "source_remote": "git@github.com:rae-hugo-kim/omp.git",
+  "source_remote": "git@github.com:rae-hugo-kim/pylon.git",
   "commit_sha": "<COMMIT_SHA>",
   "bootstrapped_at": "<BOOTSTRAPPED_AT>"
 }
@@ -169,6 +179,21 @@ bootstrap/migrate와 동일한 명령:
 git config --get core.hooksPath   # → .githooks
 ```
 
+**선택 커밋 끄기(#139)**: omp `18.20.1`+의 `/commit`·eval `commit` 경로는 `bash` 도구 밖에서 커밋해 명령 계층 가드(커밋 우회 트립와이어·cross-repo 가드·커밋 뒤 후속 처리)가 침묵하고 리뷰 해시를 커밋 전에 계산할 수 없으므로, 하네스의 커밋 경로는 `bash`의 `git commit`(compr/compush) 하나로 둔다(사용자 결정 2026-11-18). 템플릿의 `.omp/config.yml`이 이미 `commit.enabled: false`를 싣고 있다 — 파일이 없거나(구 템플릿) 블록이 빠졌으면 **키만 추가**한다(파일의 다른 설정은 그대로). 켜진 채 세션을 열면 `harness-version-check.mjs`가 매 턴 `HARNESS SELECTIVE COMMIT ON`으로 같은 수정을 요구한다.
+
+```bash
+# commit 키가 어느 표기로든 이미 있거나(따옴표 키 포함) 파일이 플로우 매핑({…})이면 append하지 않는다 —
+# 두 번째 commit: 매핑은 첫 매핑을 덮어쓰고(last-key-wins), {…}에 append하면 파싱이 깨진다(리뷰 r3).
+if [ -f .omp/config.yml ] && grep -qE "^[[:space:]]*[\"']?commit[\"']?[[:space:]]*:" .omp/config.yml; then
+  echo "commit 키가 이미 있음(템플릿 기본) — 아래 확인이 false면 할 일 없음, true면 그 매핑 안의 enabled를 false로 손으로 맞춘다"
+elif [ -f .omp/config.yml ] && grep -vE '^[[:space:]]*(#|$)' .omp/config.yml | head -1 | grep -q '^[[:space:]]*{'; then
+  echo ".omp/config.yml이 플로우 매핑({…}) — commit: {enabled: false}를 손으로 넣는다"
+else
+  printf '\n# Selective commit (/commit, eval `commit`; omp 18.20.1+) is off: the harness commit path is bash `git commit` (#139).\ncommit:\n  enabled: false\n' >> .omp/config.yml
+fi
+omp config get commit.enabled   # → false (아니면 위 안내대로 손으로 고친다; `Unknown setting`이면 omp가 18.20.1 미만이라 그대로 둔다)
+```
+
 ### Phase 5: 초기 커밋
 
 ```bash
@@ -181,12 +206,13 @@ git push
 부트스트랩 창**에 들어간다 — (1) HEAD가 템플릿 "Initial commit" 하나뿐이고(shallow clone 아님)
 `refs/harness/` 아래 ref가 없으며, (2) HEAD의 `harness-meta.json`에는 `bootstrapped_at`·`source_remote` 키가
 아예 없고 스테이징된 사본에는 두 값이 비어 있지 않은 문자열로 있으며(템플릿→소비자 전이가 바로 이 커밋),
-(3) 변경이 **소스 전용 자산의 삭제**(docs/·claudedocs/·scripts/docs-drift·CHANGELOG.md — 단
-docs/rules/·docs/templates/·docs/checklists/ 같은 하네스 자산 경로는 제외)이거나
+(3) 변경이 **소스 전용 자산의 삭제**(docs/·claudedocs/·scripts/docs-drift·CHANGELOG.md와 Phase 2-5의
+소스 전용 스킬 디렉터리 두 개 `.omp/skills/harness-skill-tune/`·`.omp/skills/harness-friction/` — 단
+docs/rules/·docs/templates/·docs/checklists/ 같은 다른 하네스 자산 경로는 제외)이거나
 README.md·README.en.md·harness-meta.json·docs/glossary.yaml·docs/harness/audit.jsonl 편집일 때
 그 파일들은 채점에서 제외되어 커밋 전체가 low로 판정된다(`HARNESS WARNING: No scope file`은
 뜨지만 차단 아님). **같은 커밋에 다른 파일(사용자 코드, AGENTS.md 편집, 새 파일, 하네스 자산
-삭제 — `.omp/extensions/harness/`·`.githooks/`·`.omp/rules/harness-*.md` 등)을 섞으면 그 나머지가
+삭제 — `.omp/extensions/harness/`·`.githooks/`·`.omp/rules/harness-*.md`·동기화되는 `.omp/skills/<name>/` 등)을 섞으면 그 나머지가
 평소대로 채점**되어 review-gate/backpressure-gate에 걸릴 수 있다 — 초기 커밋은 Phase 2~3의 결과만
 담고, 프로젝트 고유 변경은 `/kickoff` 이후 별도 커밋으로 한다. Phase 3에서 `bootstrapped_at`을
 빠뜨렸거나 `git commit`이 세 번째 커밋이면 창이 닫혀 실제 위험도로 채점된다.
@@ -225,5 +251,5 @@ Do NOT create `.omp/AGENTS.md` (any non-empty file makes OMP's native provider r
 | gh 미설치 | "gh CLI를 설치하세요: https://cli.github.com" |
 | gh 미인증 | "! gh auth login을 실행하세요" |
 | repo 이름 충돌 | "이미 존재합니다. 다른 이름을 사용하세요" |
-| template 접근 불가 | "rae-hugo-kim/omp 접근 권한을 확인하세요" |
+| template 접근 불가 | "rae-hugo-kim/pylon 접근 권한을 확인하세요" |
 | clone 실패 | 네트워크 확인 안내 |
